@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SunSide SG</title>
+  <style>
+    body{font-family:system-ui,sans-serif;background:#f4f8fb;color:#183247;margin:0;padding:24px}
+    main{max-width:480px;margin:30px auto;background:white;padding:26px;border-radius:20px;box-shadow:0 8px 30px #18324714}
+    h1{margin-bottom:4px}p{color:#526577}label{display:block;margin:20px 0 8px;font-weight:600}
+    select,button{width:100%;padding:14px;font-size:16px;border-radius:10px;border:1px solid #bac9d2;background:white}
+    button{margin-top:22px;background:#167d66;color:white;border:0;font-weight:700;cursor:pointer}
+    #result{margin-top:20px;padding:18px;background:#eaf7f0;border-radius:12px;text-align:center;font-size:22px;font-weight:700}
+    #detail{font-size:14px;color:#526577;text-align:center}small{color:#64748b}
+  </style>
+</head>
+<body>
+<main>
+  <h1>☀️ SunSide SG</h1>
+  <p>Which side of the bus is shadier right now?</p>
+  <label for="heading">Which direction is the bus travelling?</label>
+  <select id="heading">
+    <option value="0">North</option><option value="45">North-east</option>
+    <option value="90" selected>East</option><option value="135">South-east</option>
+    <option value="180">South</option><option value="225">South-west</option>
+    <option value="270">West</option><option value="315">North-west</option>
+  </select>
+  <button id="calculate">Find my shady seat</button>
+  <div id="result" aria-live="polite">Choose a direction and tap the button</div>
+  <p id="detail"></p>
+  <small>Prototype: assumes an unobstructed sun and uses central Singapore coordinates. This is an instantaneous recommendation, not a full-route prediction.</small>
+</main>
+<script>
+// Lightweight solar position calculation adapted from standard astronomical equations.
+// Angles in degrees clockwise from true north for the returned azimuth.
+const rad=Math.PI/180, deg=180/Math.PI;
+function sunPosition(date,lat,lon){
+  const jd=date.getTime()/86400000+2440587.5;
+  const T=(jd-2451545)/36525;
+  const L=(280.46646+T*(36000.76983+0.0003032*T))%360;
+  const M=(357.52911+T*(35999.05029-0.0001537*T))%360;
+  const e=0.016708634-T*(0.000042037+0.0000001267*T);
+  const C=Math.sin(M*rad)*(1.914602-T*(0.004817+0.000014*T)) + Math.sin(2*M*rad)*(0.019993-0.000101*T)+Math.sin(3*M*rad)*0.000289;
+  const trueLong=L+C;
+  const omega=125.04-1934.136*T;
+  const lambda=trueLong-0.00569-0.00478*Math.sin(omega*rad);
+  const eps0=23+(26+(21.448-T*(46.815+T*(0.00059-T*0.001813)))/60)/60;
+  const eps=eps0+0.00256*Math.cos(omega*rad);
+  const decl=Math.asin(Math.sin(eps*rad)*Math.sin(lambda*rad));
+  const y=Math.tan(eps*rad/2)**2;
+  const eq=4*deg*(y*Math.sin(2*L*rad)-2*e*Math.sin(M*rad)+4*e*y*Math.sin(M*rad)*Math.cos(2*L*rad)-0.5*y*y*Math.sin(4*L*rad)-1.25*e*e*Math.sin(2*M*rad));
+  const utcMinutes=date.getUTCHours()*60+date.getUTCMinutes()+date.getUTCSeconds()/60;
+  const trueSolarTime=((utcMinutes+eq+4*lon)%1440+1440)%1440;
+  const hourAngle=(trueSolarTime/4-180)*rad;
+  const phi=lat*rad;
+  const elevation=Math.asin(Math.sin(phi)*Math.sin(decl)+Math.cos(phi)*Math.cos(decl)*Math.cos(hourAngle));
+  const east=-Math.cos(decl)*Math.sin(hourAngle);
+  const north=Math.cos(phi)*Math.sin(decl)-Math.sin(phi)*Math.cos(decl)*Math.cos(hourAngle);
+  const azimuth=(Math.atan2(east,north)*deg+360)%360;
+  return {azimuth,elevation:elevation*deg};
+}
+function calculate(){
+  const heading=Number(document.getElementById('heading').value);
+  const sun=sunPosition(new Date(),1.3521,103.8198);
+  const result=document.getElementById('result');
+  const detail=document.getElementById('detail');
+  if(sun.elevation<=0){result.textContent='🌙 Either side';detail.textContent='The sun is below the horizon.';return;}
+  const relative=(sun.azimuth-heading)*rad;
+  const side=Math.sin(relative);
+  result.textContent=Math.abs(side)<0.1?'↔️ Either side':side>0?'⬅️ Sit on the LEFT':'➡️ Sit on the RIGHT';
+  detail.textContent=`Sun azimuth: ${sun.azimuth.toFixed(1)}° · Sun elevation: ${sun.elevation.toFixed(1)}° · Bus heading: ${heading}°`;
+}
+document.getElementById('calculate').addEventListener('click',calculate);
+calculate();
+</script>
+</body>
+</html>
