@@ -2,9 +2,29 @@
 'use strict';
 (() => {
  const $ = id => document.getElementById(id);
- const map = L.map('routeMap', {scrollWheelZoom:false}).setView([1.3521,103.8198],11);
- L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}).addTo(map);
- const layer=L.layerGroup().addTo(map);
+ let map = null;
+let layer = null;
+
+function initializeMap() {
+    if (map) {
+        map.invalidateSize();
+        return;
+    }
+
+    map = L.map('routeMap', {
+        scrollWheelZoom: false
+    }).setView([1.3521, 103.8198], 11);
+
+    L.tileLayer(
+        'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+        {
+            maxZoom: 19,
+            attribution: '&copy; OpenStreetMap contributors'
+        }
+    ).addTo(map);
+
+    layer = L.layerGroup().addTo(map);
+}
  const note=$('routeNote'), details=$('routeDetails');
  let activeToken=0;
  function point(s){const p=stops.get(String(s.BusStopCode));return p&&Number.isFinite(p.Latitude)&&Number.isFinite(p.Longitude)?[p.Latitude,p.Longitude]:null;}
@@ -82,17 +102,65 @@
    });
    return {left,right,elapsed,valid,unverified,features};
  }
- function draw(legs,calculation,rows){
-   layer.clearLayers();
-   const color={left:'#e98a28',right:'#387bd1',none:'#8494a3'};
-   calculation.features.forEach(s=>L.polyline([s.a,s.b],{color:color[s.exposed],weight:5,opacity:s.warning?0.55:0.9,dashArray:s.warning?'7 6':undefined}).addTo(layer));
-   const a=point(rows[0]),b=point(rows[rows.length-1]);
-   if(a)L.circleMarker(a,{radius:7,color:'#137c62',fillOpacity:1}).bindPopup('Boarding stop').addTo(layer);
-   if(b)L.circleMarker(b,{radius:7,color:'#b73945',fillOpacity:1}).bindPopup('Alighting stop').addTo(layer);
-   const bounds=L.latLngBounds(legs.flatMap(x=>x.coords));
-   if(bounds.isValid())map.fitBounds(bounds.pad(0.12),{maxZoom:15});
-   setTimeout(()=>map.invalidateSize(),60);
- }
+ 
+function draw(legs, calculation, rows) {
+    initializeMap();
+    layer.clearLayers();
+
+    const color = {
+        left: '#e98a28',
+        right: '#387bd1',
+        none: '#8494a3'
+    };
+
+    // Draw the calculated road segments
+    calculation.features.forEach(s => {
+        L.polyline([s.a, s.b], {
+            color: color[s.exposed],
+            weight: 5,
+            opacity: s.warning ? 0.55 : 0.9,
+            dashArray: s.warning ? '7 6' : undefined
+        }).addTo(layer);
+    });
+
+    // Add boarding and alighting markers
+    const a = point(rows[0]);
+    const b = point(rows[rows.length - 1]);
+
+    if (a) {
+        L.circleMarker(a, {
+            radius: 7,
+            color: '#137c62',
+            fillOpacity: 1
+        }).bindPopup('Boarding stop').addTo(layer);
+    }
+
+    if (b) {
+        L.circleMarker(b, {
+            radius: 7,
+            color: '#b73945',
+            fillOpacity: 1
+        }).bindPopup('Alighting stop').addTo(layer);
+    }
+
+    // Use actual route geometry to determine map boundaries
+    const allCoordinates = legs.flatMap(leg => leg.coords);
+    const bounds = L.latLngBounds(allCoordinates);
+
+    // Wait until the browser has updated the layout
+    requestAnimationFrame(() => {
+        map.invalidateSize();
+
+        if (bounds.isValid()) {
+            map.fitBounds(bounds, {
+                padding: [30, 30],
+                maxZoom: 16,
+                animate: false
+            });
+        }
+    });
+}
+
  const oldButton=$('calculate');
  oldButton.replaceWith(oldButton.cloneNode(true));
  const calculate=$('calculate');
@@ -123,5 +191,15 @@
    calculate.disabled=false;
  });
  // Hide stale map/results on any input changes.
- [service,direction,board,alight,departure].forEach(el=>el.addEventListener('change',()=>{activeToken++;layer.clearLayers();details.hidden=true;}));
-})();
+[service,direction,board,alight,departure].forEach(el =>
+    el.addEventListener('change', () => {
+        activeToken++;
+
+        if (layer) {
+            layer.clearLayers();
+        }
+
+        details.hidden = true;
+        result.hidden = true;
+    })
+);
