@@ -203,3 +203,4 @@ function draw(legs, calculation, rows) {
         result.hidden = true;
     })
 );
+})();
