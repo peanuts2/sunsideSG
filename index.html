@@ -2,9 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SunSide SG | Find your shady seat</title>
+<title>SunSide SG v3 | Find your shady seat</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzxZalioZ9s8JdGdO6G1gF0X0=" crossorigin="">
 <style>
 :root{font-family:system-ui,-apple-system,Segoe UI,Arial,sans-serif;color:#183047;background:#f3f7fa}*{box-sizing:border-box}body{margin:0;padding:22px 12px}.wrap{max-width:650px;margin:auto}.hero{text-align:center;margin:15px 0 25px}.hero h1{font-size:2rem;margin:5px}.hero p{color:#587083}.panel{background:white;border:1px solid #dce6ed;border-radius:18px;padding:22px;box-shadow:0 8px 28px #2344a010}label{display:block;font-weight:650;margin:16px 0 6px}input,select,button{width:100%;padding:12px;border-radius:10px;font:inherit}input,select{border:1px solid #bacbd5;background:white;color:#183047}input:disabled,select:disabled{background:#f2f4f6;color:#83919b}button{background:#167f6b;color:white;border:0;font-weight:700;cursor:pointer;margin-top:18px}button:disabled{opacity:.5;cursor:default}.note,.small{color:#617789;font-size:.9rem;line-height:1.5}.small{font-size:.8rem}.status{padding:11px;border-radius:10px;background:#eaf2f7;margin:12px 0}.error{background:#ffe9e7;color:#9d2921}.result{margin-top:20px;background:#f1f8f4;border:1px solid #cbe8d5;border-radius:14px;padding:18px;text-align:center}.result h2{font-size:2rem;margin:5px 0;color:#08674f}.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:15px}.stat{background:white;border-radius:10px;padding:12px}.stat strong{display:block;font-size:1.5rem}.bar{height:12px;border-radius:20px;background:#e8edf1;overflow:hidden;margin:12px 0}.fill{height:100%;background:#e9a52b}footer{text-align:center;margin:22px;color:#617789;font-size:.82rem}a{color:#086e9e}[hidden]{display:none!important}
+#routeMap{height:360px;border-radius:12px;margin-top:12px;border:1px solid #dce6ed}.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:.85rem;color:#536a7b}.swatch{display:inline-block;width:13px;height:7px;border-radius:2px;margin-right:4px;vertical-align:middle}
 </style>
 </head>
 <body><main class="wrap">
@@ -19,8 +21,9 @@
 <button id="calculate" disabled>☀️ Find my shady seat</button>
 <p class="small">No GPS or location permissions needed. Your selection stays in your browser.</p>
 <div id="result" class="result" hidden aria-live="polite"></div>
+<div id="routeDetails" hidden><h3>Route map</h3><p id="routeNote" class="note">Route pending.</p><div class="legend"><span><i class="swatch" style="background:#e98a28"></i>Sun on left</span><span><i class="swatch" style="background:#387bd1"></i>Sun on right</span><span><i class="swatch" style="background:#8494a3"></i>Neither / night</span><span>Dashed = needs review</span></div><div id="routeMap" role="img" aria-label="Map of the selected bus route"></div><p class="small">Map data © OpenStreetMap contributors. Road routes supplied by the public OSRM demo for testing only; may not match bus routes.</p></div>
 </section>
-<footer>First version: estimated travel times and straight-line paths between bus stops. Does not model buildings, cloud cover or actual road bends.</footer>
+<footer>v3 experimental: OSRM driving routes are not verified bus paths. No buildings, cloud cover or traffic modelled.</footer>
 </main>
 <script>
 'use strict';
@@ -54,4 +57,7 @@ $('calculate').addEventListener('click',()=>{const i=Number(board.value),j=Numbe
 if(!segments){status('Not enough valid stop coordinates to calculate this journey.',true);return;}status('Calculation complete.');const total=left+right,lp=total?Math.round(left/total*100):0,rp=total?100-lp:0;const near=total<0.05||Math.abs(left-right)/total<0.12;const choice=near?'EITHER SIDE':left<right?'LEFT':'RIGHT';let explanation=total<0.05?'The sun is below the horizon, or there is negligible direct side-window exposure.':near?'Both sides have similar estimated direct sunlight exposure.':`The ${choice.toLowerCase()} side has lower estimated direct sunlight exposure across your journey.`;result.innerHTML=`<div class="small">RECOMMENDED SIDE</div><h2>${choice}</h2><p>${escapeHTML(explanation)}</p><div class="stats"><div class="stat">Left exposure share<strong>${lp}%</strong></div><div class="stat">Right exposure share<strong>${rp}%</strong></div></div><div class="bar" aria-label="Left exposure share"><div class="fill" style="width:${lp}%"></div></div><p class="small">Estimated journey: ${Math.round(elapsed)} min · ${segments} evaluated segments${skipped?` · ${skipped} skipped`:''}. Exposure percentages are relative shares of a geometric score, not probabilities of sunlight or measured solar energy.</p><p class="small">Assumes clear sky and no obstructions. Exact road bends, window geometry and traffic conditions are not modelled.</p>`;result.hidden=false;result.scrollIntoView({behavior:'smooth',block:'nearest'});});
 async function load(){try{const response=await fetch('./bus-data.json',{cache:'no-cache'});if(!response.ok)throw new Error(`HTTP ${response.status}`);const data=await response.json();for(const s of data.BusStops||[]){const code=String(s.BusStopCode||'').trim();if(!code)continue;stops.set(code,{...s,Latitude:Number(s.Latitude),Longitude:Number(s.Longitude)});}for(const s of data.BusServices||[])services.set(String(s.ServiceNo||'').toUpperCase(),s);for(const r of data.BusRoutes||[]){const svc=String(r.ServiceNo||'').trim().toUpperCase(),dir=String(r.Direction||'');if(!svc||!dir)continue;const key=routeKey(svc,dir);if(!routes.has(key))routes.set(key,[]);routes.get(key).push(r);}for(const rows of routes.values())rows.sort((a,b)=>Number(a.StopSequence)-Number(b.StopSequence));const nums=[...new Set([...services.keys(),...[...routes.keys()].map(k=>k.split('|')[0])])].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));for(const n of nums)option($('serviceList'),n,n);service.disabled=false;status(`Ready: ${nums.length} services, ${stops.size} stops, ${routes.size} route directions loaded.`);}catch(err){console.error(err);status('Could not load bus-data.json. Check that it is uploaded beside index.html and contains BusStops, BusRoutes and BusServices. '+err.message,true);}}
 load();
-</script></body></html>
+</script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="./route-upgrade.js"></script>
+</body></html>
