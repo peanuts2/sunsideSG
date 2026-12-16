@@ -1006,6 +1006,24 @@
                 forecast
             );
 
+            console.table({
+                mode: {
+                    value: weatherMode.value
+                },
+                forecast: {
+                    value: forecast ? 'Loaded' : 'Not loaded'
+                },
+                leftExposure: {
+                    value: calc.left.toFixed(4)
+                },
+                rightExposure: {
+                    value: calc.right.toFixed(4)
+                },
+                totalExposure: {
+                    value: (calc.left + calc.right).toFixed(4)
+                }
+            });            
+
             draw(legs, calc, rows);
             showWarnings(legs, rows);
             showTimeline(calc, start, rows);
