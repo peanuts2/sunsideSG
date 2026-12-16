@@ -1,15 +1,17 @@
 
 /*
- * SunSide SG v3.3
- * Road routing, sunlight exposure, weather forecasts,
- * interactive Leaflet map and journey timeline.
+ * SunSide SG v3.4
+ * Bus route sunlight calculator
  *
- * Requires:
- * - Leaflet CSS and JS loaded by index.html
- * - v2 variables/functions:
- *   stops, bearing, segmentMinutes, sunPosition,
- *   sgDate, currentRoute, status, escapeHTML,
- *   service, direction, board, alight, departure, result
+ * Features:
+ * - OSRM road routing
+ * - Leaflet map
+ * - Clear-sky and weather-aware calculations
+ * - Open-Meteo forecast integration
+ * - Journey exposure timeline
+ * - Route diagnostics
+ *
+ * Requires the existing v2 script in index.html.
  */
 
 'use strict';
@@ -17,61 +19,98 @@
 (() => {
     const $ = id => document.getElementById(id);
 
-    const note = $('routeNote');
-    const details = $('routeDetails');
-    const original = $('calculate');
-
-    let map = null;
-    let layer = null;
-    let activeToken = 0;
-    let controller = null;
-
     const COLORS = {
         left: '#e98a28',
         right: '#387bd1',
         none: '#8494a3'
     };
 
+    const OSRM_URL =
+        'https://router.project-osrm.org/route/v1/driving/';
+
     const WEATHER_URL =
         'https://api.open-meteo.com/v1/forecast';
 
+    const note = $('routeNote');
+    const details = $('routeDetails');
+
+    let map = null;
+    let layer = null;
+    let controller = null;
+    let activeToken = 0;
+
     // ==========================================
-    // 1. WEATHER MODE CONTROLS
+    // 1. WEATHER SELECTOR
     // ==========================================
 
-    const weatherControls = document.createElement('div');
-    weatherControls.style.cssText = `
-        margin:16px 0;
-        padding:14px;
-        border:1px solid #dbe4ea;
-        border-radius:10px;
-    `;
+    function createWeatherSelector() {
+        let select = $('weatherMode');
 
-    weatherControls.innerHTML = `
-        <label for="weatherMode" style="font-weight:600">
-            Sunlight calculation mode
-        </label>
-        <select id="weatherMode"
-                style="display:block;width:100%;margin-top:8px">
-            <option value="clear">Clear sky</option>
-            <option value="weather">Weather-aware forecast</option>
-        </select>
-        <p style="font-size:12px;margin-bottom:0">
-            Weather-aware mode uses forecast direct normal
-            irradiance (DNI) and cloud cover.
-        </p>
-    `;
+        if (select) return select;
 
-    original.insertAdjacentElement(
-        'beforebegin',
-        weatherControls
-    );
+        const container = document.createElement('div');
+        container.id = 'weatherControls';
 
-    const weatherMode = $('weatherMode');
+        container.style.cssText = `
+            margin:16px 0;
+            padding:14px;
+            background:#f8fafc;
+            border:1px solid #dbe4ea;
+            border-radius:10px;
+        `;
 
-    // Replace the v2 button to remove its old listener.
-    original.replaceWith(original.cloneNode(true));
-    const calculate = $('calculate');
+        const label = document.createElement('label');
+        label.htmlFor = 'weatherMode';
+        label.textContent = 'Sunlight calculation mode';
+        label.style.fontWeight = '600';
+
+        select = document.createElement('select');
+        select.id = 'weatherMode';
+
+        select.style.cssText = `
+            display:block;
+            width:100%;
+            margin-top:8px;
+            padding:10px;
+            background:white;
+            color:#183247;
+            border:1px solid #cbd5e1;
+            border-radius:8px;
+        `;
+
+        select.add(new Option('Clear sky', 'clear'));
+        select.add(
+            new Option('Weather-aware forecast', 'weather')
+        );
+
+        const description = document.createElement('p');
+
+        description.textContent =
+            'Weather-aware mode uses forecast solar radiation.';
+
+        description.style.cssText = `
+            margin:8px 0 0;
+            font-size:12px;
+            color:#64748b;
+        `;
+
+        container.append(label, select, description);
+
+        $('calculate').insertAdjacentElement(
+            'beforebegin',
+            container
+        );
+
+        return select;
+    }
+
+    const weatherMode = createWeatherSelector();
+
+    // Remove the original v2 calculation listener.
+    const oldButton = $('calculate');
+    const calculate = oldButton.cloneNode(true);
+
+    oldButton.replaceWith(calculate);
 
     // ==========================================
     // 2. GEOGRAPHIC HELPERS
@@ -79,6 +118,7 @@
 
     function km(a, b) {
         const r = Math.PI / 180;
+
         const dLat = (b[0] - a[0]) * r;
         const dLon = (b[1] - a[1]) * r;
 
@@ -95,12 +135,14 @@
 
     function point(stop) {
         const p = stops.get(String(stop.BusStopCode));
+
         if (!p) return null;
 
         const lat = Number(p.Latitude);
         const lon = Number(p.Longitude);
 
-        return Number.isFinite(lat) && Number.isFinite(lon)
+        return Number.isFinite(lat) &&
+               Number.isFinite(lon)
             ? [lat, lon]
             : null;
     }
@@ -109,26 +151,6 @@
         return bearing(
             { Latitude: a[0], Longitude: a[1] },
             { Latitude: b[0], Longitude: b[1] }
-        );
-    }
-
-    function makeLeg(a, b, coords, source, warnings = []) {
-        let length = 0;
-
-        for (let i = 1; i < coords.length; i++) {
-            length += km(coords[i - 1], coords[i]);
-        }
-
-        return { a, b, coords, source, warnings, length };
-    }
-
-    function fallback(a, b, reason) {
-        return makeLeg(
-            a,
-            b,
-            [a, b],
-            'straight',
-            [reason || 'Road routing unavailable']
         );
     }
 
@@ -147,6 +169,10 @@
             hour12: true,
             timeZone: 'Asia/Singapore'
         });
+    }
+
+    function clamp(value, min = 0, max = 1) {
+        return Math.max(min, Math.min(max, value));
     }
 
     // ==========================================
@@ -180,6 +206,7 @@
         if (!bounds.isValid()) return;
 
         map.invalidateSize();
+
         map.fitBounds(bounds, {
             padding: [40, 40],
             maxZoom: 17,
@@ -188,8 +215,43 @@
     }
 
     // ==========================================
-    // 4. OSRM ROAD ROUTING
+    // 4. ROAD ROUTING
     // ==========================================
+
+    function createLeg(
+        a,
+        b,
+        coords,
+        warnings = [],
+        source = 'road'
+    ) {
+        const length = coords.slice(1).reduce(
+            (sum, p, i) => sum + km(coords[i], p),
+            0
+        );
+
+        return {
+            a,
+            b,
+            coords,
+            displayCoords: [a, ...coords, b],
+            warnings,
+            source,
+            length
+        };
+    }
+
+    function fallback(a, b, reason) {
+        return {
+            a,
+            b,
+            coords: [a, b],
+            displayCoords: [a, b],
+            warnings: [reason || 'Routing unavailable'],
+            source: 'straight',
+            length: km(a, b)
+        };
+    }
 
     async function fetchRoad(points, signal) {
         const coordinates = points
@@ -197,8 +259,7 @@
             .join(';');
 
         const url =
-            'https://router.project-osrm.org/route/v1/driving/' +
-            coordinates +
+            OSRM_URL + coordinates +
             '?overview=false&geometries=geojson&steps=true';
 
         const response = await fetch(url, { signal });
@@ -217,10 +278,10 @@
             throw new Error('No road route found');
         }
 
-        const osrmLegs = json.routes[0].legs || [];
+        const osrmLegs = json.routes[0].legs;
 
         if (osrmLegs.length !== points.length - 1) {
-            throw new Error('Unexpected number of road legs');
+            throw new Error('Unexpected road leg count');
         }
 
         return osrmLegs.map((leg, i) => {
@@ -229,12 +290,16 @@
             const path = [];
 
             for (const step of leg.steps || []) {
-                for (const c of step.geometry?.coordinates || []) {
+                for (
+                    const c of
+                    step.geometry?.coordinates || []
+                ) {
                     const p = [c[1], c[0]];
 
                     if (
                         !path.length ||
-                        km(path[path.length - 1], p) > 0.0001
+                        km(path[path.length - 1], p) >
+                            0.0001
                     ) {
                         path.push(p);
                     }
@@ -243,7 +308,7 @@
 
             if (path.length < 2) {
                 throw new Error(
-                    'OSRM returned incomplete geometry'
+                    'Incomplete road geometry'
                 );
             }
 
@@ -259,27 +324,24 @@
 
             const direct = km(a, b);
             const road = leg.distance / 1000;
+
             const warnings = [];
 
             if (road / Math.max(direct, 0.08) > 3.5) {
                 warnings.push(
-                    'Road detour exceeds 3.5× straight-line distance'
+                    'Road detour exceeds 3.5× direct distance'
                 );
             }
 
             if (km(a, snapA) > 0.12) {
                 warnings.push(
-                    `Start stop is ${
-                        Math.round(km(a, snapA) * 1000)
-                    } m from matched road`
+                    'Start stop is far from matched road'
                 );
             }
 
             if (km(b, snapB) > 0.12) {
                 warnings.push(
-                    `End stop is ${
-                        Math.round(km(b, snapB) * 1000)
-                    } m from matched road`
+                    'End stop is far from matched road'
                 );
             }
 
@@ -287,18 +349,18 @@
                 warnings.push('Road leg exceeds 12 km');
             }
 
-            // Actual OSRM geometry is used for exposure.
-            // Stop-to-road connectors are display-only.
-            return {
-                ...makeLeg(a, b, path, 'road', warnings),
-                displayCoords: [a, ...path, b],
-                length: road
-            };
+            const result = createLeg(
+                a, b, path, warnings
+            );
+
+            result.length = road;
+
+            return result;
         });
     }
 
     // ==========================================
-    // 5. OPEN-METEO WEATHER FORECAST
+    // 5. WEATHER FORECAST
     // ==========================================
 
     function singaporeHour(date) {
@@ -311,32 +373,38 @@
             hourCycle: 'h23'
         }).formatToParts(date);
 
-        const value = type =>
+        const get = type =>
             parts.find(p => p.type === type)?.value;
 
         return (
-            `${value('year')}-${value('month')}-` +
-            `${value('day')}T${value('hour')}:00`
+            `${get('year')}-${get('month')}-` +
+            `${get('day')}T${get('hour')}:00`
         );
     }
 
-    async function getWeatherForecast(signal) {
+    async function fetchWeather(signal) {
         const url = new URL(WEATHER_URL);
 
         url.searchParams.set('latitude', '1.3521');
         url.searchParams.set('longitude', '103.8198');
+
         url.searchParams.set(
             'hourly',
             'cloud_cover,direct_normal_irradiance'
         );
-        url.searchParams.set('timezone', 'Asia/Singapore');
+
+        url.searchParams.set(
+            'timezone',
+            'Asia/Singapore'
+        );
+
         url.searchParams.set('forecast_days', '16');
 
         const response = await fetch(url, { signal });
 
         if (!response.ok) {
             throw new Error(
-                `Weather API HTTP ${response.status}`
+                `Weather HTTP ${response.status}`
             );
         }
 
@@ -348,16 +416,14 @@
             !hourly?.cloud_cover ||
             !hourly?.direct_normal_irradiance
         ) {
-            throw new Error('Incomplete weather forecast');
+            throw new Error('Incomplete weather data');
         }
 
         const forecast = new Map();
 
         hourly.time.forEach((time, i) => {
-            const cloud = Number(hourly.cloud_cover[i]);
-            const dni = Number(
-                hourly.direct_normal_irradiance[i]
-            );
+            const cloud = hourly.cloud_cover[i];
+            const dni = hourly.direct_normal_irradiance[i];
 
             if (
                 Number.isFinite(cloud) &&
@@ -374,14 +440,18 @@
         return forecast?.get(singaporeHour(date)) || null;
     }
 
-    function weatherCoverage(forecast, start, minutes) {
+    function hasWeatherCoverage(
+        forecast,
+        start,
+        minutes
+    ) {
         if (!forecast) return false;
 
-        // Check every hourly bucket touched by the journey.
-        const steps = Math.ceil(minutes / 15);
-
-        for (let i = 0; i <= steps; i++) {
-            const elapsed = Math.min(i * 15, minutes);
+        for (
+            let elapsed = 0;
+            elapsed <= minutes;
+            elapsed += 15
+        ) {
             const date = new Date(
                 start.getTime() + elapsed * 60000
             );
@@ -391,21 +461,31 @@
             }
         }
 
-        return true;
+        const end = new Date(
+            start.getTime() + minutes * 60000
+        );
+
+        return !!weatherAt(end, forecast);
     }
 
     // ==========================================
-    // 6. SUNLIGHT EXPOSURE
+    // 6. SUNLIGHT CALCULATION
     // ==========================================
 
-    function evaluate(legs, rows, start, forecast = null) {
+    function evaluate(
+        legs,
+        rows,
+        start,
+        forecast = null
+    ) {
         let left = 0;
         let right = 0;
         let elapsed = 0;
         let valid = 0;
         let unverified = 0;
-        let weightedDni = 0;
-        let weightedCloud = 0;
+
+        let cloudTotal = 0;
+        let dniTotal = 0;
         let weatherMinutes = 0;
 
         const features = [];
@@ -417,7 +497,9 @@
                 leg.length
             );
 
-            if (leg.warnings.length) unverified++;
+            if (leg.warnings.length) {
+                unverified++;
+            }
 
             const sections = [];
             let totalLength = 0;
@@ -438,7 +520,8 @@
             for (const s of sections) {
                 if (totalLength <= 0) continue;
 
-                const mins = minutes * s.d / totalLength;
+                const mins =
+                    minutes * s.d / totalLength;
 
                 const when = new Date(
                     start.getTime() +
@@ -451,60 +534,63 @@
                     (s.a[1] + s.b[1]) / 2
                 );
 
-                const weather = weatherAt(when, forecast);
+                const weather = weatherAt(
+                    when,
+                    forecast
+                );
 
-                // DNI / 900 is a prototype intensity scale.
-                // It is NOT a calibrated clear-sky ratio.
-                const intensity = forecast
-                    ? Math.max(
-                        0,
-                        Math.min(1, weather.dni / 900)
-                    )
+                if (forecast && !weather) {
+                    throw new Error(
+                        'Missing weather data for journey'
+                    );
+                }
+
+                const intensity = weather
+                    ? clamp(weather.dni / 900)
                     : 1;
 
                 let exposed = 'none';
 
                 if (sun.elevation > 0) {
                     const relative =
-                        (sun.azimuth - angle(s.a, s.b)) *
+                        (sun.azimuth -
+                            angle(s.a, s.b)) *
                         Math.PI / 180;
 
-                    const geometricProjection =
+                    const geometry =
                         Math.cos(
                             sun.elevation * Math.PI / 180
                         ) * Math.sin(relative);
-                    
-                    // Weather affects exposure score
-                    const weightedProjection =
-                        geometricProjection * intensity;
-                    
-                    right += mins * Math.max(0, weightedProjection);
-                    left += mins * Math.max(0, -weightedProjection);
-                    
-                    // Geometry determines map colour
-                    if (geometricProjection > 0.08) {
+
+                    const weighted =
+                        geometry * intensity;
+
+                    right += mins * Math.max(0, weighted);
+                    left += mins * Math.max(0, -weighted);
+
+                    // Map colour reflects sun direction,
+                    // independent of cloud cover.
+                    if (geometry > 0.08) {
                         exposed = 'right';
-                    } else if (geometricProjection < -0.08) {
+                    } else if (geometry < -0.08) {
                         exposed = 'left';
                     }
                 }
 
                 if (weather) {
-                    weightedDni += weather.dni * mins;
-                    weightedCloud += weather.cloud * mins;
+                    cloudTotal += weather.cloud * mins;
+                    dniTotal += weather.dni * mins;
                     weatherMinutes += mins;
                 }
 
                 features.push({
                     ...s,
                     exposed,
+                    intensity,
                     warning: leg.warnings.length > 0,
                     legIndex: i,
                     timeStart: elapsed + used,
-                    timeEnd: elapsed + used + mins,
-                    cloudCover: weather?.cloud ?? null,
-                    dni: weather?.dni ?? null
-                    intensity,
+                    timeEnd: elapsed + used + mins
                 });
 
                 used += mins;
@@ -521,11 +607,11 @@
             valid,
             unverified,
             features,
-            avgDni: weatherMinutes
-                ? weightedDni / weatherMinutes
-                : null,
             avgCloud: weatherMinutes
-                ? weightedCloud / weatherMinutes
+                ? cloudTotal / weatherMinutes
+                : null,
+            avgDni: weatherMinutes
+                ? dniTotal / weatherMinutes
                 : null
         };
     }
@@ -540,15 +626,14 @@
         if (!panel) {
             panel = document.createElement('div');
             panel.id = 'routeWarnings';
+
             panel.style.cssText = `
                 margin:12px 0;
-                padding:12px;
+                padding:14px;
                 background:#fff7ed;
                 color:#422006;
                 border:1px solid #fed7aa;
                 border-radius:10px;
-                font-size:14px;
-                line-height:1.6;
             `;
 
             $('routeMap').insertAdjacentElement(
@@ -561,7 +646,7 @@
 
         const bad = legs
             .map((leg, i) => ({ leg, i }))
-            .filter(item => item.leg.warnings.length);
+            .filter(x => x.leg.warnings.length);
 
         if (!bad.length) {
             panel.hidden = true;
@@ -570,47 +655,43 @@
 
         panel.hidden = false;
 
-        const title = document.createElement('strong');
-        title.textContent =
-            `${bad.length} segment(s) need review:`;
+        const heading = document.createElement('strong');
+        heading.textContent =
+            `${bad.length} segment(s) need review`;
 
-        panel.append(title);
+        panel.append(heading);
 
         const list = document.createElement('ol');
 
         for (const { leg, i } of bad) {
             const li = document.createElement('li');
-            const name = document.createElement('strong');
 
-            name.textContent =
+            const button = document.createElement('button');
+            button.type = 'button';
+
+            button.style.cssText = `
+                display:block;
+                width:100%;
+                text-align:left;
+                margin:8px 0;
+                padding:10px;
+                background:white;
+                color:#422006;
+                border:1px solid #fed7aa;
+                border-radius:8px;
+                cursor:pointer;
+            `;
+
+            button.textContent =
                 `${stopLabel(rows[i])} → ` +
-                `${stopLabel(rows[i + 1])}`;
+                `${stopLabel(rows[i + 1])}: ` +
+                leg.warnings.join('; ');
 
-            li.append(
-                name,
-                document.createElement('br'),
-                document.createTextNode(
-                    leg.warnings.join('; ')
-                )
-            );
-
-            li.style.cursor = 'pointer';
-            li.style.marginTop = '8px';
-            li.tabIndex = 0;
-            li.setAttribute('role', 'button');
-            li.title = 'Zoom to questionable segment';
-
-            const zoom = () =>
-                zoomTo(leg.displayCoords || leg.coords);
-
-            li.addEventListener('click', zoom);
-            li.addEventListener('keydown', e => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    zoom();
-                }
+            button.addEventListener('click', () => {
+                zoomTo(leg.displayCoords);
             });
 
+            li.append(button);
             list.append(li);
         }
 
@@ -627,6 +708,7 @@
         if (!panel) {
             panel = document.createElement('section');
             panel.id = 'exposureTimeline';
+
             panel.style.cssText = `
                 margin:20px 0;
                 padding:18px;
@@ -643,17 +725,14 @@
         panel.replaceChildren();
         panel.hidden = false;
 
-        const title = document.createElement('h3');
-        title.textContent = 'Journey sunlight timeline';
-        title.style.margin = '0 0 8px';
+        const heading = document.createElement('h3');
+        heading.textContent = 'Journey sunlight timeline';
 
         const description = document.createElement('p');
         description.textContent =
-            'Tap a coloured section to locate it on the map.';
-        description.style.cssText =
-            'font-size:13px;color:#64748b;margin:0 0 14px';
+            'Select a section to zoom to it on the map.';
 
-        panel.append(title, description);
+        panel.append(heading, description);
 
         const groups = [];
 
@@ -681,14 +760,16 @@
         }
 
         if (!groups.length || calc.elapsed <= 0) {
-            const empty = document.createElement('p');
-            empty.textContent =
-                'No usable route segments for the timeline.';
-            panel.append(empty);
+            panel.append(
+                document.createTextNode(
+                    'No timeline data available.'
+                )
+            );
             return;
         }
 
         const bar = document.createElement('div');
+
         bar.style.cssText = `
             display:flex;
             width:100%;
@@ -699,6 +780,7 @@
         `;
 
         const info = document.createElement('p');
+
         info.style.cssText = `
             margin:14px 0 0;
             padding:10px;
@@ -706,11 +788,13 @@
             border-radius:8px;
             font-size:13px;
         `;
+
         info.textContent =
-            'Select a timeline section to see its details.';
+            'Select a timeline section for details.';
 
         for (const group of groups) {
             const duration = group.end - group.start;
+
             if (duration <= 0) continue;
 
             const segment = document.createElement('button');
@@ -720,14 +804,15 @@
                 flex:0 0 ${
                     duration / calc.elapsed * 100
                 }%;
+                width:auto;
                 height:34px;
                 min-width:0;
                 padding:0;
                 margin:0;
-                border:none;
+                border:0;
                 border-radius:0;
-                background-color:${COLORS[group.exposed]};
                 appearance:none;
+                background:${COLORS[group.exposed]};
                 cursor:pointer;
             `;
 
@@ -740,14 +825,21 @@
             const from = rows[group.legIndex];
             const to = rows[group.legIndex + 1];
 
+            const startTime = new Date(
+                start.getTime() + group.start * 60000
+            );
+
+            const endTime = new Date(
+                start.getTime() + group.end * 60000
+            );
+
             const label =
-                `${formatTime(new Date(
-                    start.getTime() + group.start * 60000
-                ))} – ${formatTime(new Date(
-                    start.getTime() + group.end * 60000
-                ))}: Sun on ${group.exposed}` +
-                ` | Stops ${from.BusStopCode}` +
-                ` to ${to.BusStopCode}`;
+                `${formatTime(startTime)} – ` +
+                `${formatTime(endTime)}: ` +
+                `${group.exposed === 'none'
+                    ? 'Low direct sun / night'
+                    : `Sun on ${group.exposed}`}` +
+                ` | ${from.BusStopCode} → ${to.BusStopCode}`;
 
             segment.title = label;
             segment.setAttribute('aria-label', label);
@@ -763,6 +855,7 @@
         panel.append(bar);
 
         const times = document.createElement('div');
+
         times.style.cssText = `
             display:flex;
             justify-content:space-between;
@@ -771,58 +864,31 @@
             color:#64748b;
         `;
 
-        const fromTime = document.createElement('span');
-        fromTime.textContent = formatTime(start);
-
-        const toTime = document.createElement('span');
-        toTime.textContent = formatTime(
-            new Date(start.getTime() + calc.elapsed * 60000)
+        const arrival = new Date(
+            start.getTime() + calc.elapsed * 60000
         );
 
-        times.append(fromTime, toTime);
+        const first = document.createElement('span');
+        const last = document.createElement('span');
+
+        first.textContent = formatTime(start);
+        last.textContent = formatTime(arrival);
+
+        times.append(first, last);
         panel.append(times);
 
-        const legend = document.createElement('div');
-        legend.style.cssText = `
-            display:flex;
-            flex-wrap:wrap;
-            gap:12px;
-            margin-top:16px;
-            font-size:12px;
-        `;
+        const legend = document.createElement('p');
+        legend.style.fontSize = '12px';
 
-        for (const [key, label] of [
-            ['left', 'Sun on left'],
-            ['right', 'Sun on right'],
-            ['none', 'Low direct sun / night']
-        ]) {
-            const item = document.createElement('span');
-            item.style.cssText =
-                'display:inline-flex;align-items:center;gap:5px';
+        legend.textContent =
+            '🟠 Sun on left   🔵 Sun on right   ' +
+            '⚪ Low direct sun / night';
 
-            const swatch = document.createElement('span');
-            swatch.style.cssText = `
-                display:inline-block;
-                width:12px;
-                height:12px;
-                border-radius:3px;
-                background:${COLORS[key]};
-            `;
-
-            item.append(
-                swatch,
-                document.createTextNode(label)
-            );
-
-            legend.append(item);
-        }
-
-        panel.append(legend);
-        panel.append(info);
+        panel.append(legend, info);
     }
 
     // ==========================================
-    // 9. DRAW ROUTE
+    // 9. DRAW MAP
     // ==========================================
 
     function draw(legs, calc, rows) {
@@ -860,9 +926,7 @@
         }
 
         const bounds = L.latLngBounds(
-            legs.flatMap(
-                leg => leg.displayCoords || leg.coords
-            )
+            legs.flatMap(leg => leg.displayCoords)
         );
 
         requestAnimationFrame(() => {
@@ -879,7 +943,117 @@
     }
 
     // ==========================================
-    // 10. CALCULATE JOURNEY
+    // 10. RESULT DISPLAY
+    // ==========================================
+
+    function showResult(
+        calc,
+        method,
+        weatherMessage,
+        forecast
+    ) {
+        const total = calc.left + calc.right;
+
+        const lp = total
+            ? Math.round(calc.left / total * 100)
+            : 0;
+
+        const rp = total ? 100 - lp : 0;
+
+        const near =
+            total < 0.05 ||
+            (
+                total > 0 &&
+                Math.abs(calc.left - calc.right) /
+                total < 0.12
+            );
+
+        const choice = near
+            ? 'EITHER SIDE'
+            : calc.left < calc.right
+                ? 'LEFT'
+                : 'RIGHT';
+
+        const confidence = method === 'fallback'
+            ? 'LOW — straight-line fallback'
+            : calc.unverified
+                ? 'REVIEW NEEDED'
+                : 'PROVISIONAL';
+
+        const weatherSummary = forecast
+            ? `
+                <p class="small">
+                    Average cloud cover:
+                    ${Math.round(calc.avgCloud)}%
+                    <br>
+                    Average forecast DNI:
+                    ${Math.round(calc.avgDni)} W/m²
+                </p>
+            `
+            : '';
+
+        result.innerHTML = `
+            <div class="small">RECOMMENDED SIDE</div>
+
+            <h2>${choice}</h2>
+
+            <p>
+                ${near
+                    ? 'Both sides have similar calculated exposure.'
+                    : `Estimated lower side-window exposure: ${
+                        choice.toLowerCase()
+                    }.`}
+            </p>
+
+            <div class="stats">
+                <div class="stat">
+                    Left exposure share
+                    <strong>${lp}%</strong>
+                </div>
+
+                <div class="stat">
+                    Right exposure share
+                    <strong>${rp}%</strong>
+                </div>
+            </div>
+
+            <div class="bar">
+                <div class="fill" style="width:${lp}%"></div>
+            </div>
+
+            <p class="small">
+                Estimated duration:
+                ${Math.round(calc.elapsed)} minutes
+                · ${calc.valid} evaluated pieces
+                · ${calc.unverified} questionable legs
+            </p>
+
+            <p class="small">
+                <strong>
+                    Route confidence:
+                    ${escapeHTML(confidence)}
+                </strong>
+            </p>
+
+            <p class="small">
+                ${escapeHTML(weatherMessage)}
+            </p>
+
+            ${weatherSummary}
+
+            <p class="small">
+                Results are estimates.
+                OSRM driving routes may differ from bus routes.
+                Buildings, window geometry and traffic
+                are not modelled.
+            </p>
+        `;
+
+        result.hidden = false;
+    }
+
+    // ==========================================
+    // 11. CALCULATE JOURNEY
     // ==========================================
 
     calculate.addEventListener('click', async () => {
@@ -913,8 +1087,8 @@
 
         if (controller) controller.abort();
 
-        const requestController = new AbortController();
-        controller = requestController;
+        controller = new AbortController();
+        const requestController = controller;
 
         calculate.disabled = true;
         details.hidden = false;
@@ -925,86 +1099,115 @@
         let legs;
         let method = 'road';
         let forecast = null;
+
         let weatherMessage = 'Clear-sky calculation';
 
-        // First obtain the road route.
         try {
-            if (points.length > 35) {
-                throw new Error(
-                    'More than 35 stops: demo routing limit'
-                );
-            }
-
-            const timeout = setTimeout(
-                () => requestController.abort(),
-                12000
-            );
-
+            // Road routing
             try {
-                legs = await fetchRoad(
-                    points,
-                    requestController.signal
-                );
-            } finally {
-                clearTimeout(timeout);
-            }
-        } catch (err) {
-            if (token !== activeToken) return;
-
-            method = 'fallback';
-            legs = points.slice(0, -1).map((p, k) =>
-                fallback(p, points[k + 1], err.message)
-            );
-        }
-
-        if (token !== activeToken) return;
-
-        // Estimate duration before requesting weather.
-        const estimatedMinutes = legs.reduce(
-            (sum, leg, k) =>
-                sum + segmentMinutes(
-                    rows[k],
-                    rows[k + 1],
-                    leg.length
-                ),
-            0
-        );
-
-        if (weatherMode.value === 'weather') {
-            try {
-                forecast = await getWeatherForecast(
-                    requestController.signal
-                );
-
-                if (token !== activeToken) return;
-
-                if (
-                    !weatherCoverage(
-                        forecast,
-                        start,
-                        estimatedMinutes
-                    )
-                ) {
-                    forecast = null;
-                    weatherMessage =
-                        'Journey outside forecast coverage; ' +
-                        'using clear sky.';
-                } else {
-                    weatherMessage =
-                        'Weather-aware forecast enabled.';
+                if (points.length > 35) {
+                    throw new Error(
+                        'Demo routing limit: 35 stops'
+                    );
                 }
+
+                // Separate timeout controller so a
+                // routing timeout does not disable weather.
+                const routingController =
+                    new AbortController();
+
+                const abortRouting = () =>
+                    routingController.abort();
+
+                requestController.signal.addEventListener(
+                    'abort',
+                    abortRouting,
+                    { once: true }
+                );
+
+                const timeout = setTimeout(
+                    abortRouting,
+                    12000
+                );
+
+                try {
+                    legs = await fetchRoad(
+                        points,
+                        routingController.signal
+                    );
+                } finally {
+                    clearTimeout(timeout);
+
+                    requestController.signal.removeEventListener(
+                        'abort',
+                        abortRouting
+                    );
+                }
+
             } catch (err) {
                 if (token !== activeToken) return;
 
-                forecast = null;
-                weatherMessage =
-                    'Weather unavailable; using clear sky.';
+                method = 'fallback';
+
+                legs = points.slice(0, -1).map(
+                    (p, k) => fallback(
+                        p,
+                        points[k + 1],
+                        err.message
+                    )
+                );
             }
-        }
 
-        if (token !== activeToken) return;
+            if (token !== activeToken) return;
 
-        try {
+            const estimatedMinutes = legs.reduce(
+                (sum, leg, k) =>
+                    sum + segmentMinutes(
+                        rows[k],
+                        rows[k + 1],
+                        leg.length
+                    ),
+                0
+            );
+
+            // Weather forecast
+            if (weatherMode.value === 'weather') {
+                try {
+                    forecast = await fetchWeather(
+                        requestController.signal
+                    );
+
+                    if (token !== activeToken) return;
+
+                    if (
+                        !hasWeatherCoverage(
+                            forecast,
+                            start,
+                            estimatedMinutes
+                        )
+                    ) {
+                        forecast = null;
+
+                        weatherMessage =
+                            'Outside forecast coverage; ' +
+                            'using clear sky.';
+                    } else {
+                        weatherMessage =
+                            'Weather-aware forecast enabled.';
+                    }
+
+                } catch (err) {
+                    if (token !== activeToken) return;
+
+                    forecast = null;
+
+                    weatherMessage =
+                        'Weather unavailable; using clear sky.';
+                }
+            }
+
+            if (token !== activeToken) return;
+
             const calc = evaluate(
                 legs,
                 rows,
@@ -1012,135 +1215,36 @@
                 forecast
             );
 
-            console.table({
-                mode: {
-                    value: weatherMode.value
-                },
-                forecast: {
-                    value: forecast ? 'Loaded' : 'Not loaded'
-                },
-                leftExposure: {
-                    value: calc.left.toFixed(4)
-                },
-                rightExposure: {
-                    value: calc.right.toFixed(4)
-                },
-                totalExposure: {
-                    value: (calc.left + calc.right).toFixed(4)
-                }
-            });            
-
             draw(legs, calc, rows);
             showWarnings(legs, rows);
             showTimeline(calc, start, rows);
 
-            const total = calc.left + calc.right;
-
-            const lp = total
-                ? Math.round(calc.left / total * 100)
-                : 0;
-
-            const rp = total ? 100 - lp : 0;
-
-            const near =
-                total < 0.05 ||
-                (
-                    total > 0 &&
-                    Math.abs(calc.left - calc.right) /
-                    total < 0.12
-                );
-
-            const choice = near
-                ? 'EITHER SIDE'
-                : calc.left < calc.right
-                    ? 'LEFT'
-                    : 'RIGHT';
-
-            const confidence = method === 'fallback'
-                ? 'LOW — straight-line fallback'
-                : calc.unverified
-                    ? 'REVIEW NEEDED'
-                    : 'PROVISIONAL';
-
-            const weatherSummary = forecast
-                ? `
-                    <p class="small">
-                        Average cloud cover:
-                        ${Math.round(calc.avgCloud)}%
-                        <br>
-                        Average forecast DNI:
-                        ${Math.round(calc.avgDni)} W/m²
-                    </p>
-                `
-                : '';
-
-            result.innerHTML = `
-                <div class="small">RECOMMENDED SIDE</div>
-
-                <h2>${choice}</h2>
-
-                <p>
-                    ${
-                        near
-                            ? 'Both sides have similar calculated exposure.'
-                            : `Estimated lower side-window exposure: ${choice.toLowerCase()}.`
-                    }
-                </p>
-
-                <div class="stats">
-                    <div class="stat">
-                        Left exposure share
-                        <strong>${lp}%</strong>
-                    </div>
-                    <div class="stat">
-                        Right exposure share
-                        <strong>${rp}%</strong>
-                    </div>
-                </div>
-
-                <div class="bar">
-                    <div class="fill" style="width:${lp}%"></div>
-                </div>
-
-                <p class="small">
-                    Estimated duration:
-                    ${Math.round(calc.elapsed)} minutes
-                    · ${calc.valid} evaluated pieces
-                    · ${calc.unverified} questionable legs
-                </p>
-
-                <p class="small">
-                    <strong>Route confidence:
-                        ${escapeHTML(confidence)}
-                    </strong>
-                </p>
-
-                <p class="small">
-                    ${escapeHTML(weatherMessage)}
-                </p>
-
-                ${weatherSummary}
-
-                <p class="small">
-                    Exposure scores are estimates.
-                    OSRM car routes may differ from bus routes.
-                    Buildings, bus window geometry and traffic
-                    are not modelled.
-                </p>
-            `;
-
-            result.hidden = false;
+            showResult(
+                calc,
+                method,
+                weatherMessage,
+                forecast
+            );
 
             note.textContent = method === 'fallback'
-                ? 'Road routing unavailable; straight-line fallback.'
+                ? 'Road routing unavailable; using straight lines.'
                 : calc.unverified
                     ? `${calc.unverified} leg(s) need review.`
                     : 'Road route calculated.';
 
         } catch (err) {
+            if (token !== activeToken) return;
+
             console.error(err);
-            status(`Calculation error: ${err.message}`, true);
-            note.textContent = 'Unable to display the journey.';
+
+            status(
+                `Calculation error: ${err.message}`,
+                true
+            );
+
+            note.textContent =
+                'Unable to calculate the journey.';
+
         } finally {
             if (token === activeToken) {
                 calculate.disabled = false;
@@ -1150,7 +1254,7 @@
     });
 
     // ==========================================
-    // 11. CLEAR OLD RESULTS
+    // 12. RESET OLD RESULTS
     // ==========================================
 
     [
