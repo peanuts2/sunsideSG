@@ -1,15 +1,28 @@
 
 /*
- * SunSide SG v3.1
- * Road routing, sunlight exposure and Leaflet map.
+ * SunSide SG v3.2
  *
- * Requires the existing v2 functions and variables
- * from index.html.
+ * Features:
+ * - Singapore bus route geometry using OSRM
+ * - Leaflet interactive map
+ * - Left/right sunlight exposure calculation
+ * - Suspicious road segment diagnostics
+ * - Interactive journey sunlight timeline
+ *
+ * Requires:
+ * - Leaflet CSS and JavaScript
+ * - Existing v2 functions and variables in index.html
+ * - bus-data.json
  */
 
 'use strict';
 
 (() => {
+
+    // ==========================================
+    // 1. GLOBAL VARIABLES
+    // ==========================================
+
     const $ = id => document.getElementById(id);
 
     const note = $('routeNote');
@@ -20,9 +33,15 @@
     let activeToken = 0;
     let controller = null;
 
-    // ------------------------------------------
-    // 1. GEOGRAPHIC HELPERS
-    // ------------------------------------------
+    const COLORS = {
+        left: '#e98a28',
+        right: '#387bd1',
+        none: '#8494a3'
+    };
+
+    // ==========================================
+    // 2. GEOGRAPHIC HELPERS
+    // ==========================================
 
     function km(a, b) {
         const r = Math.PI / 180;
@@ -90,9 +109,9 @@
         );
     }
 
-    // ------------------------------------------
-    // 2. LEAFLET MAP
-    // ------------------------------------------
+    // ==========================================
+    // 3. LEAFLET MAP
+    // ==========================================
 
     function initializeMap() {
         if (map) return;
@@ -113,11 +132,12 @@
         layer = L.layerGroup().addTo(map);
     }
 
-    // ------------------------------------------
-    // 3. OSRM ROAD ROUTING
-    // ------------------------------------------
+    // ==========================================
+    // 4. OSRM ROAD ROUTING
+    // ==========================================
 
     async function fetchRoad(points, signal) {
+
         const coordinates = points
             .map(p => `${p[1]},${p[0]}`)
             .join(';');
@@ -154,6 +174,7 @@
         }
 
         return osrmLegs.map((leg, i) => {
+
             const a = points[i];
             const b = points[i + 1];
 
@@ -164,8 +185,6 @@
                     const c of
                     step.geometry?.coordinates || []
                 ) {
-                    // OSRM: longitude, latitude
-                    // Leaflet: latitude, longitude
                     const p = [c[1], c[0]];
 
                     if (
@@ -243,11 +262,12 @@
         });
     }
 
-    // ------------------------------------------
-    // 4. SUNLIGHT EXPOSURE
-    // ------------------------------------------
+    // ==========================================
+    // 5. SUNLIGHT EXPOSURE CALCULATION
+    // ==========================================
 
     function evaluate(legs, rows, start) {
+
         let left = 0;
         let right = 0;
         let elapsed = 0;
@@ -257,6 +277,7 @@
         const features = [];
 
         legs.forEach((leg, i) => {
+
             const minutes = segmentMinutes(
                 rows[i],
                 rows[i + 1],
@@ -289,6 +310,7 @@
             let used = 0;
 
             for (const s of sections) {
+
                 if (totalLength <= 0) continue;
 
                 const mins =
@@ -308,6 +330,7 @@
                 let exposed = 'none';
 
                 if (sun.elevation > 0) {
+
                     const relative =
                         (sun.azimuth -
                             angle(s.a, s.b)) *
@@ -335,7 +358,11 @@
                     ...s,
                     exposed,
                     warning: leg.warnings.length > 0,
-                    legIndex: i
+                    legIndex: i,
+
+                    // Timeline information
+                    timeStart: elapsed + used,
+                    timeEnd: elapsed + used + mins
                 });
 
                 used += mins;
@@ -355,9 +382,9 @@
         };
     }
 
-    // ------------------------------------------
-    // 5. ROUTE DIAGNOSTICS
-    // ------------------------------------------
+    // ==========================================
+    // 6. ROUTE DIAGNOSTICS
+    // ==========================================
 
     function stopLabel(row) {
         const p = stops.get(
@@ -371,9 +398,11 @@
     }
 
     function showWarnings(legs, rows) {
+
         let panel = $('routeWarnings');
 
         if (!panel) {
+
             panel = document.createElement('div');
             panel.id = 'routeWarnings';
 
@@ -388,7 +417,6 @@
                 line-height: 1.6;
             `;
 
-            // Place diagnostics below the map.
             $('routeMap').insertAdjacentElement(
                 'afterend',
                 panel
@@ -418,6 +446,7 @@
         const list = document.createElement('ol');
 
         for (const { leg, i } of bad) {
+
             const li = document.createElement('li');
 
             const name = document.createElement('strong');
@@ -438,7 +467,6 @@
             li.style.marginTop = '8px';
             li.title = 'Click to zoom to segment';
 
-            // Keyboard accessibility
             li.tabIndex = 0;
             li.setAttribute('role', 'button');
 
@@ -475,36 +503,302 @@
         }
 
         panel.append(list);
-
-        console.log(
-            'Route diagnostics:',
-            bad.map(({ leg, i }) => ({
-                from: stopLabel(rows[i]),
-                to: stopLabel(rows[i + 1]),
-                warnings: leg.warnings
-            }))
-        );
     }
 
-    // ------------------------------------------
-    // 6. DRAW ROUTE
-    // ------------------------------------------
+    // ==========================================
+    // 7. JOURNEY EXPOSURE TIMELINE
+    // ==========================================
+
+    function showTimeline(calc, start, rows) {
+
+        let panel = $('exposureTimeline');
+
+        if (!panel) {
+
+            panel = document.createElement('section');
+            panel.id = 'exposureTimeline';
+
+            panel.style.cssText = `
+                margin: 20px 0;
+                padding: 18px;
+                background: #f8fafc;
+                border: 1px solid #dbe4ea;
+                border-radius: 12px;
+                color: #183247;
+            `;
+
+            const anchor =
+                $('routeWarnings') || $('routeMap');
+
+            anchor.insertAdjacentElement(
+                'afterend',
+                panel
+            );
+        }
+
+        panel.replaceChildren();
+        panel.hidden = false;
+
+        const title = document.createElement('h3');
+
+        title.textContent =
+            'Journey sunlight timeline';
+
+        title.style.margin = '0 0 8px';
+
+        const description = document.createElement('p');
+
+        description.textContent =
+            'Tap a coloured section to locate it on the map.';
+
+        description.style.cssText =
+            'font-size:13px;color:#64748b;margin:0 0 14px';
+
+        panel.append(title, description);
+
+        const formatTime = minutes => {
+
+            const date = new Date(
+                start.getTime() + minutes * 60000
+            );
+
+            return date.toLocaleTimeString('en-SG', {
+                hour: 'numeric',
+                minute: '2-digit',
+                hour12: true,
+                timeZone: 'Asia/Singapore'
+            });
+        };
+
+        // Group consecutive segments with same exposure
+        const groups = [];
+
+        for (const feature of calc.features) {
+
+            const previous = groups[groups.length - 1];
+
+            if (
+                previous &&
+                previous.exposed === feature.exposed &&
+                previous.legIndex === feature.legIndex &&
+                previous.warning === feature.warning
+            ) {
+                previous.end = feature.timeEnd;
+                previous.coords.push(feature.b);
+
+            } else {
+
+                groups.push({
+                    exposed: feature.exposed,
+                    warning: feature.warning,
+                    legIndex: feature.legIndex,
+                    start: feature.timeStart,
+                    end: feature.timeEnd,
+                    coords: [feature.a, feature.b]
+                });
+            }
+        }
+
+        if (!groups.length || calc.elapsed <= 0) {
+            const empty = document.createElement('p');
+
+            empty.textContent =
+                'No usable segments for the timeline.';
+
+            panel.append(empty);
+            return;
+        }
+
+        const bar = document.createElement('div');
+
+        bar.style.cssText = `
+            display: flex;
+            width: 100%;
+            height: 34px;
+            overflow: hidden;
+            border-radius: 8px;
+            background: #e2e8f0;
+        `;
+
+        const info = document.createElement('p');
+
+        info.style.cssText = `
+            margin: 14px 0 0;
+            padding: 10px;
+            background: white;
+            border-radius: 8px;
+            font-size: 13px;
+        `;
+
+        info.textContent =
+            'Select a timeline section to see its details.';
+
+        for (const group of groups) {
+
+            const duration = group.end - group.start;
+
+            if (duration <= 0) continue;
+
+            const segment = document.createElement('button');
+
+            segment.type = 'button';
+
+            segment.style.cssText = `
+                flex: ${duration} 1 0%;
+                min-width: 0;
+                padding: 0;
+                border: none;
+                border-right: 1px solid rgba(255,255,255,.35);
+                background: ${COLORS[group.exposed]};
+                cursor: pointer;
+            `;
+
+            const exposureText = {
+                left: 'Sun on left',
+                right: 'Sun on right',
+                none: 'Neither side / night'
+            }[group.exposed];
+
+            const fromStop = rows[group.legIndex];
+            const toStop = rows[group.legIndex + 1];
+
+            const label =
+                `${formatTime(group.start)} – ` +
+                `${formatTime(group.end)}: ` +
+                exposureText +
+                ` | Stops ${fromStop.BusStopCode}` +
+                ` to ${toStop.BusStopCode}`;
+
+            segment.title = label;
+
+            segment.setAttribute(
+                'aria-label',
+                label
+            );
+
+            if (group.warning) {
+                segment.style.outline =
+                    '2px dashed rgba(0,0,0,.5)';
+
+                segment.style.outlineOffset = '-2px';
+            }
+
+            segment.addEventListener('click', () => {
+
+                if (map && group.coords.length > 1) {
+
+                    map.invalidateSize();
+
+                    map.fitBounds(
+                        L.latLngBounds(group.coords),
+                        {
+                            padding: [40, 40],
+                            maxZoom: 17
+                        }
+                    );
+                }
+
+                info.textContent = label;
+            });
+
+            bar.append(segment);
+        }
+
+        panel.append(bar);
+
+        // Departure and arrival labels
+        const times = document.createElement('div');
+
+        times.style.cssText = `
+            display: flex;
+            justify-content: space-between;
+            margin-top: 8px;
+            font-size: 12px;
+            color: #64748b;
+        `;
+
+        const departureLabel =
+            document.createElement('span');
+
+        departureLabel.textContent = formatTime(0);
+
+        const arrivalLabel =
+            document.createElement('span');
+
+        arrivalLabel.textContent =
+            formatTime(calc.elapsed);
+
+        times.append(
+            departureLabel,
+            arrivalLabel
+        );
+
+        panel.append(times);
+
+        // Timeline legend
+        const legend = document.createElement('div');
+
+        legend.style.cssText = `
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-top: 16px;
+            font-size: 12px;
+        `;
+
+        const legendItems = [
+            ['left', 'Sun on left'],
+            ['right', 'Sun on right'],
+            ['none', 'Neither / night']
+        ];
+
+        for (const [key, label] of legendItems) {
+
+            const item = document.createElement('span');
+
+            item.style.cssText = `
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+            `;
+
+            const swatch = document.createElement('span');
+
+            swatch.style.cssText = `
+                display: inline-block;
+                width: 12px;
+                height: 12px;
+                border-radius: 3px;
+                background: ${COLORS[key]};
+            `;
+
+            item.append(
+                swatch,
+                document.createTextNode(label)
+            );
+
+            legend.append(item);
+        }
+
+        panel.append(legend);
+        panel.append(info);
+    }
+
+    // ==========================================
+    // 8. DRAW ROUTE
+    // ==========================================
 
     function draw(legs, calc, rows) {
+
         initializeMap();
         layer.clearLayers();
 
-        const colors = {
-            left: '#e98a28',
-            right: '#387bd1',
-            none: '#8494a3'
-        };
-
         for (const s of calc.features) {
+
             L.polyline(
                 [s.a, s.b],
                 {
-                    color: colors[s.exposed],
+                    color: COLORS[s.exposed],
                     weight: 5,
                     opacity: s.warning ? 0.55 : 0.9,
                     dashArray:
@@ -541,9 +835,11 @@
         );
 
         requestAnimationFrame(() => {
+
             map.invalidateSize();
 
             if (bounds.isValid()) {
+
                 map.fitBounds(bounds, {
                     padding: [30, 30],
                     maxZoom: 16,
@@ -553,11 +849,11 @@
         });
     }
 
-    // ------------------------------------------
-    // 7. CALCULATION BUTTON
-    // ------------------------------------------
+    // ==========================================
+    // 9. CALCULATE JOURNEY
+    // ==========================================
 
-    // Remove the original v2 click listener.
+    // Replace original v2 button to remove old handler
     const original = $('calculate');
 
     original.replaceWith(
@@ -569,10 +865,12 @@
     calculate.addEventListener(
         'click',
         async () => {
+
             const token = ++activeToken;
 
             const i = Number(board.value);
             const j = Number(alight.value);
+
             const start = sgDate(departure.value);
 
             if (
@@ -608,9 +906,13 @@
                 controller.abort();
             }
 
-            controller = new AbortController();
+            const requestController =
+                new AbortController();
+
+            controller = requestController;
 
             calculate.disabled = true;
+
             details.hidden = false;
             result.hidden = true;
 
@@ -621,28 +923,31 @@
             let method = 'road';
 
             try {
+
                 if (points.length > 35) {
                     throw new Error(
-                        'More than 35 stops: ' +
-                        'demo routing limit'
+                        'More than 35 stops: demo routing limit'
                     );
                 }
 
                 const timeout = setTimeout(
-                    () => controller.abort(),
+                    () => requestController.abort(),
                     12000
                 );
 
                 try {
+
                     legs = await fetchRoad(
                         points,
-                        controller.signal
+                        requestController.signal
                     );
+
                 } finally {
                     clearTimeout(timeout);
                 }
 
             } catch (err) {
+
                 if (token !== activeToken) return;
 
                 method = 'fallback';
@@ -661,6 +966,7 @@
             if (token !== activeToken) return;
 
             try {
+
                 const calc = evaluate(
                     legs,
                     rows,
@@ -668,7 +974,10 @@
                 );
 
                 draw(legs, calc, rows);
+
                 showWarnings(legs, rows);
+
+                showTimeline(calc, start, rows);
 
                 const total =
                     calc.left + calc.right;
@@ -713,12 +1022,15 @@
                     <h2>${choice}</h2>
 
                     <p>
-                        Estimated lower
-                        side-window exposure:
-                        ${choice.toLowerCase()}.
+                        ${
+                            near
+                            ? 'Both sides have similar calculated exposure.'
+                            : `Estimated lower side-window exposure: ${choice.toLowerCase()}.`
+                        }
                     </p>
 
                     <div class="stats">
+
                         <div class="stat">
                             Left exposure share
                             <strong>${lp}%</strong>
@@ -728,6 +1040,7 @@
                             Right exposure share
                             <strong>${rp}%</strong>
                         </div>
+
                     </div>
 
                     <div class="bar">
@@ -753,6 +1066,8 @@
                     <p class="small">
                         Road routing is not verified
                         against actual bus paths.
+                        No buildings, window geometry,
+                        traffic or cloud cover are modelled.
                     </p>
                 `;
 
@@ -762,10 +1077,11 @@
                     method === 'fallback'
                         ? 'OSRM unavailable; using straight lines.'
                         : calc.unverified
-                            ? `${calc.unverified} leg(s) need review.`
+                            ? `${calc.unverified} leg(s) need review. Click a warning below to zoom to it.`
                             : 'Road route calculated.';
 
             } catch (err) {
+
                 console.error(err);
 
                 status(
@@ -777,6 +1093,7 @@
                     'Unable to display the route.';
 
             } finally {
+
                 if (token === activeToken) {
                     calculate.disabled = false;
                 }
@@ -784,9 +1101,9 @@
         }
     );
 
-    // ------------------------------------------
-    // 8. RESET WHEN INPUTS CHANGE
-    // ------------------------------------------
+    // ==========================================
+    // 10. RESET WHEN INPUTS CHANGE
+    // ==========================================
 
     [
         service,
@@ -795,7 +1112,9 @@
         alight,
         departure
     ].forEach(el => {
+
         el.addEventListener('change', () => {
+
             activeToken++;
 
             if (controller) {
@@ -808,10 +1127,15 @@
                 layer.clearLayers();
             }
 
-            const panel = $('routeWarnings');
+            const warnings = $('routeWarnings');
+            const timeline = $('exposureTimeline');
 
-            if (panel) {
-                panel.hidden = true;
+            if (warnings) {
+                warnings.hidden = true;
+            }
+
+            if (timeline) {
+                timeline.hidden = true;
             }
 
             details.hidden = true;
