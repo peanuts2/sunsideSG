@@ -1,77 +1,57 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>SunSide SG</title>
-  <style>
-    body{font-family:system-ui,sans-serif;background:#f4f8fb;color:#183247;margin:0;padding:24px}
-    main{max-width:480px;margin:30px auto;background:white;padding:26px;border-radius:20px;box-shadow:0 8px 30px #18324714}
-    h1{margin-bottom:4px}p{color:#526577}label{display:block;margin:20px 0 8px;font-weight:600}
-    select,button{width:100%;padding:14px;font-size:16px;border-radius:10px;border:1px solid #bac9d2;background:white}
-    button{margin-top:22px;background:#167d66;color:white;border:0;font-weight:700;cursor:pointer}
-    #result{margin-top:20px;padding:18px;background:#eaf7f0;border-radius:12px;text-align:center;font-size:22px;font-weight:700}
-    #detail{font-size:14px;color:#526577;text-align:center}small{color:#64748b}
-  </style>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SunSide SG | Find your shady seat</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,Arial,sans-serif;color:#183047;background:#f3f7fa}*{box-sizing:border-box}body{margin:0;padding:22px 12px}.wrap{max-width:650px;margin:auto}.hero{text-align:center;margin:15px 0 25px}.hero h1{font-size:2rem;margin:5px}.hero p{color:#587083}.panel{background:white;border:1px solid #dce6ed;border-radius:18px;padding:22px;box-shadow:0 8px 28px #2344a010}label{display:block;font-weight:650;margin:16px 0 6px}input,select,button{width:100%;padding:12px;border-radius:10px;font:inherit}input,select{border:1px solid #bacbd5;background:white;color:#183047}input:disabled,select:disabled{background:#f2f4f6;color:#83919b}button{background:#167f6b;color:white;border:0;font-weight:700;cursor:pointer;margin-top:18px}button:disabled{opacity:.5;cursor:default}.note,.small{color:#617789;font-size:.9rem;line-height:1.5}.small{font-size:.8rem}.status{padding:11px;border-radius:10px;background:#eaf2f7;margin:12px 0}.error{background:#ffe9e7;color:#9d2921}.result{margin-top:20px;background:#f1f8f4;border:1px solid #cbe8d5;border-radius:14px;padding:18px;text-align:center}.result h2{font-size:2rem;margin:5px 0;color:#08674f}.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:15px}.stat{background:white;border-radius:10px;padding:12px}.stat strong{display:block;font-size:1.5rem}.bar{height:12px;border-radius:20px;background:#e8edf1;overflow:hidden;margin:12px 0}.fill{height:100%;background:#e9a52b}footer{text-align:center;margin:22px;color:#617789;font-size:.82rem}a{color:#086e9e}[hidden]{display:none!important}
+</style>
 </head>
-<body>
-<main>
-  <h1>☀️ SunSide SG</h1>
-  <p>Which side of the bus is shadier right now?</p>
-  <label for="heading">Which direction is the bus travelling?</label>
-  <select id="heading">
-    <option value="0">North</option><option value="45">North-east</option>
-    <option value="90" selected>East</option><option value="135">South-east</option>
-    <option value="180">South</option><option value="225">South-west</option>
-    <option value="270">West</option><option value="315">North-west</option>
-  </select>
-  <button id="calculate">Find my shady seat</button>
-  <div id="result" aria-live="polite">Choose a direction and tap the button</div>
-  <p id="detail"></p>
-  <small>Prototype: assumes an unobstructed sun and uses central Singapore coordinates. This is an instantaneous recommendation, not a full-route prediction.</small>
+<body><main class="wrap">
+<header class="hero"><div style="font-size:2.6rem">☀️ 🚌</div><h1>SunSide SG</h1><p>Choose the shadier side of your Singapore bus.</p></header>
+<section class="panel">
+<div id="status" class="status" role="status">Loading Singapore bus data…</div>
+<label for="service">1. Bus service</label><input id="service" list="serviceList" placeholder="e.g. 151" autocomplete="off" disabled><datalist id="serviceList"></datalist>
+<label for="direction">2. Bus route / direction</label><select id="direction" disabled><option>Select a bus service first</option></select>
+<label for="board">3. Boarding bus stop</label><select id="board" disabled><option>Select a route first</option></select>
+<label for="alight">4. Alighting bus stop</label><select id="alight" disabled><option>Select a boarding stop first</option></select>
+<label for="departure">5. Departure date and time (Singapore time)</label><input id="departure" type="datetime-local">
+<button id="calculate" disabled>☀️ Find my shady seat</button>
+<p class="small">No GPS or location permissions needed. Your selection stays in your browser.</p>
+<div id="result" class="result" hidden aria-live="polite"></div>
+</section>
+<footer>First version: estimated travel times and straight-line paths between bus stops. Does not model buildings, cloud cover or actual road bends.</footer>
 </main>
 <script>
-// Lightweight solar position calculation adapted from standard astronomical equations.
-// Angles in degrees clockwise from true north for the returned azimuth.
-const rad=Math.PI/180, deg=180/Math.PI;
-function sunPosition(date,lat,lon){
-  const jd=date.getTime()/86400000+2440587.5;
-  const T=(jd-2451545)/36525;
-  const L=(280.46646+T*(36000.76983+0.0003032*T))%360;
-  const M=(357.52911+T*(35999.05029-0.0001537*T))%360;
-  const e=0.016708634-T*(0.000042037+0.0000001267*T);
-  const C=Math.sin(M*rad)*(1.914602-T*(0.004817+0.000014*T)) + Math.sin(2*M*rad)*(0.019993-0.000101*T)+Math.sin(3*M*rad)*0.000289;
-  const trueLong=L+C;
-  const omega=125.04-1934.136*T;
-  const lambda=trueLong-0.00569-0.00478*Math.sin(omega*rad);
-  const eps0=23+(26+(21.448-T*(46.815+T*(0.00059-T*0.001813)))/60)/60;
-  const eps=eps0+0.00256*Math.cos(omega*rad);
-  const decl=Math.asin(Math.sin(eps*rad)*Math.sin(lambda*rad));
-  const y=Math.tan(eps*rad/2)**2;
-  const eq=4*deg*(y*Math.sin(2*L*rad)-2*e*Math.sin(M*rad)+4*e*y*Math.sin(M*rad)*Math.cos(2*L*rad)-0.5*y*y*Math.sin(4*L*rad)-1.25*e*e*Math.sin(2*M*rad));
-  const utcMinutes=date.getUTCHours()*60+date.getUTCMinutes()+date.getUTCSeconds()/60;
-  const trueSolarTime=((utcMinutes+eq+4*lon)%1440+1440)%1440;
-  const hourAngle=(trueSolarTime/4-180)*rad;
-  const phi=lat*rad;
-  const elevation=Math.asin(Math.sin(phi)*Math.sin(decl)+Math.cos(phi)*Math.cos(decl)*Math.cos(hourAngle));
-  const east=-Math.cos(decl)*Math.sin(hourAngle);
-  const north=Math.cos(phi)*Math.sin(decl)-Math.sin(phi)*Math.cos(decl)*Math.cos(hourAngle);
-  const azimuth=(Math.atan2(east,north)*deg+360)%360;
-  return {azimuth,elevation:elevation*deg};
+'use strict';
+const $=id=>document.getElementById(id);
+const service=$('service'), direction=$('direction'), board=$('board'), alight=$('alight'), departure=$('departure'), result=$('result');
+let services=new Map(), stops=new Map(), routes=new Map(), currentRoute=[];
+function status(message,error=false){$('status').textContent=message;$('status').className='status'+(error?' error':'');}
+function option(select,value,label){const o=document.createElement('option');o.value=String(value);o.textContent=label;select.appendChild(o);}
+function resetSelect(select,message){select.replaceChildren();option(select,'',message);select.disabled=true;}
+function sgNow(){const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Singapore',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date());const p=Object.fromEntries(parts.map(x=>[x.type,x.value]));return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;}
+departure.value=sgNow();
+function stopName(code){const s=stops.get(String(code));return `${code} — ${s?.Description||'Unknown stop'}${s?.RoadName?' ('+s.RoadName+')':''}`;}
+function routeKey(s,d){return `${s}|${d}`;}
+function routeLabel(rows){const first=rows[0],last=rows[rows.length-1];return `${first.Direction}: ${stops.get(String(first.BusStopCode))?.Description||first.BusStopCode} → ${stops.get(String(last.BusStopCode))?.Description||last.BusStopCode}`;}
+function updateService(){result.hidden=true;resetSelect(direction,'Choose direction');resetSelect(board,'Choose boarding stop');resetSelect(alight,'Choose alighting stop');$('calculate').disabled=true;const s=service.value.trim().toUpperCase();const matches=[...routes.entries()].filter(([key])=>key.startsWith(s+'|'));if(!matches.length)return;for(const [key,rows] of matches)option(direction,key,routeLabel(rows));direction.disabled=false;if(matches.length===1)direction.value=matches[0][0];else direction.selectedIndex=-1;updateDirection();}
+function updateDirection(){result.hidden=true;resetSelect(board,'Choose boarding stop');resetSelect(alight,'Choose alighting stop');$('calculate').disabled=true;currentRoute=routes.get(direction.value)||[];if(!currentRoute.length)return;currentRoute.forEach((r,i)=>option(board,i,`${i+1}. ${stopName(r.BusStopCode)}`));board.disabled=false;board.selectedIndex=-1;}
+function updateBoard(){result.hidden=true;resetSelect(alight,'Choose alighting stop');$('calculate').disabled=true;if(board.value==='')return;const start=Number(board.value);currentRoute.forEach((r,i)=>{if(i>start)option(alight,i,`${i+1}. ${stopName(r.BusStopCode)}`)});alight.disabled=false;alight.selectedIndex=-1;}
+function updateAlight(){result.hidden=true;$('calculate').disabled=alight.value===''||board.value==='';}
+service.addEventListener('input',updateService);direction.addEventListener('change',updateDirection);board.addEventListener('change',updateBoard);alight.addEventListener('change',updateAlight);
+// Bearing measured clockwise from geographic north.
+function bearing(a,b){const r=Math.PI/180,lat1=a.Latitude*r,lat2=b.Latitude*r,dLon=(b.Longitude-a.Longitude)*r;const y=Math.sin(dLon)*Math.cos(lat2);const x=Math.cos(lat1)*Math.sin(lat2)-Math.sin(lat1)*Math.cos(lat2)*Math.cos(dLon);return (Math.atan2(y,x)/r+360)%360;}
+function distanceKm(a,b){const r=Math.PI/180,dLat=(b.Latitude-a.Latitude)*r,dLon=(b.Longitude-a.Longitude)*r;const q=Math.sin(dLat/2)**2+Math.cos(a.Latitude*r)*Math.cos(b.Latitude*r)*Math.sin(dLon/2)**2;return 6371*2*Math.asin(Math.min(1,Math.sqrt(q)));}
+// NOAA-style approximate solar position: UTC instant, latitude and longitude.
+function sunPosition(date,lat,lon){const rad=Math.PI/180;const jd=date.getTime()/86400000+2440587.5;const t=(jd-2451545)/36525;const L=(280.46646+t*(36000.76983+0.0003032*t))%360;const M=357.52911+t*(35999.05029-0.0001537*t);const e=0.016708634-t*(0.000042037+0.0000001267*t);const C=Math.sin(M*rad)*(1.914602-t*(0.004817+0.000014*t))+Math.sin(2*M*rad)*(0.019993-0.000101*t)+Math.sin(3*M*rad)*0.000289;const omega=125.04-1934.136*t;const lambda=L+C-0.00569-0.00478*Math.sin(omega*rad);const eps0=23+(26+(21.448-t*(46.815+t*(0.00059-t*0.001813)))/60)/60;const eps=eps0+0.00256*Math.cos(omega*rad);const decl=Math.asin(Math.sin(eps*rad)*Math.sin(lambda*rad));const y=Math.tan(eps*rad/2)**2;const eq=4/rad*(y*Math.sin(2*L*rad)-2*e*Math.sin(M*rad)+4*e*y*Math.sin(M*rad)*Math.cos(2*L*rad)-0.5*y*y*Math.sin(4*L*rad)-1.25*e*e*Math.sin(2*M*rad));const utcMin=date.getUTCHours()*60+date.getUTCMinutes()+date.getUTCSeconds()/60;const solarMin=((utcMin+eq+4*lon)%1440+1440)%1440;const hourAngle=(solarMin/4-180)*rad;const phi=lat*rad;const east=-Math.cos(decl)*Math.sin(hourAngle);const north=Math.sin(decl)*Math.cos(phi)-Math.cos(decl)*Math.sin(phi)*Math.cos(hourAngle);const up=Math.sin(decl)*Math.sin(phi)+Math.cos(decl)*Math.cos(phi)*Math.cos(hourAngle);return {azimuth:(Math.atan2(east,north)/rad+360)%360,elevation:Math.asin(Math.max(-1,Math.min(1,up)))/rad};}
+function sgDate(value){if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value))return null;const d=new Date(value+':00+08:00');return Number.isFinite(d.getTime())?d:null;}
+function segmentMinutes(a,b,dist){const o1=Number(a.StopOffset),o2=Number(b.StopOffset);if(Number.isFinite(o1)&&Number.isFinite(o2)&&o2>o1&&o2-o1<90)return o2-o1;
+return Math.max(1,dist/18*60+0.6); // fallback: ~18 km/h plus stop delay
 }
-function calculate(){
-  const heading=Number(document.getElementById('heading').value);
-  const sun=sunPosition(new Date(),1.3521,103.8198);
-  const result=document.getElementById('result');
-  const detail=document.getElementById('detail');
-  if(sun.elevation<=0){result.textContent='🌙 Either side';detail.textContent='The sun is below the horizon.';return;}
-  const relative=(sun.azimuth-heading)*rad;
-  const side=Math.sin(relative);
-  result.textContent=Math.abs(side)<0.1?'↔️ Either side':side>0?'⬅️ Sit on the LEFT':'➡️ Sit on the RIGHT';
-  detail.textContent=`Sun azimuth: ${sun.azimuth.toFixed(1)}° · Sun elevation: ${sun.elevation.toFixed(1)}° · Bus heading: ${heading}°`;
-}
-document.getElementById('calculate').addEventListener('click',calculate);
-calculate();
-</script>
-</body>
-</html>
+function escapeHTML(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+$('calculate').addEventListener('click',()=>{const i=Number(board.value),j=Number(alight.value),start=sgDate(departure.value);if(!start||!currentRoute.length||board.value===''||alight.value===''||j<=i){status('Please choose a valid route, stops and departure time.',true);return;}let left=0,right=0,elapsed=0,segments=0,skipped=0;for(let k=i;k<j;k++){const a=currentRoute[k],b=currentRoute[k+1],p=stops.get(String(a.BusStopCode)),q=stops.get(String(b.BusStopCode));if(!p||!q||![p.Latitude,p.Longitude,q.Latitude,q.Longitude].every(Number.isFinite)){skipped++;continue;}const dist=distanceKm(p,q),mins=segmentMinutes(a,b,dist);if(dist<0.025){elapsed+=mins;skipped++;continue;}const midpoint=new Date(start.getTime()+(elapsed+mins/2)*60000);const sun=sunPosition(midpoint,(p.Latitude+q.Latitude)/2,(p.Longitude+q.Longitude)/2);if(sun.elevation>0){const relative=(sun.azimuth-bearing(p,q))*Math.PI/180;const projection=Math.cos(sun.elevation*Math.PI/180)*Math.sin(relative);right+=mins*Math.max(0,projection);left+=mins*Math.max(0,-projection);}elapsed+=mins;segments++;}
+if(!segments){status('Not enough valid stop coordinates to calculate this journey.',true);return;}status('Calculation complete.');const total=left+right,lp=total?Math.round(left/total*100):0,rp=total?100-lp:0;const near=total<0.05||Math.abs(left-right)/total<0.12;const choice=near?'EITHER SIDE':left<right?'LEFT':'RIGHT';let explanation=total<0.05?'The sun is below the horizon, or there is negligible direct side-window exposure.':near?'Both sides have similar estimated direct sunlight exposure.':`The ${choice.toLowerCase()} side has lower estimated direct sunlight exposure across your journey.`;result.innerHTML=`<div class="small">RECOMMENDED SIDE</div><h2>${choice}</h2><p>${escapeHTML(explanation)}</p><div class="stats"><div class="stat">Left exposure share<strong>${lp}%</strong></div><div class="stat">Right exposure share<strong>${rp}%</strong></div></div><div class="bar" aria-label="Left exposure share"><div class="fill" style="width:${lp}%"></div></div><p class="small">Estimated journey: ${Math.round(elapsed)} min · ${segments} evaluated segments${skipped?` · ${skipped} skipped`:''}. Exposure percentages are relative shares of a geometric score, not probabilities of sunlight or measured solar energy.</p><p class="small">Assumes clear sky and no obstructions. Exact road bends, window geometry and traffic conditions are not modelled.</p>`;result.hidden=false;result.scrollIntoView({behavior:'smooth',block:'nearest'});});
+async function load(){try{const response=await fetch('./bus-data.json',{cache:'no-cache'});if(!response.ok)throw new Error(`HTTP ${response.status}`);const data=await response.json();for(const s of data.BusStops||[]){const code=String(s.BusStopCode||'').trim();if(!code)continue;stops.set(code,{...s,Latitude:Number(s.Latitude),Longitude:Number(s.Longitude)});}for(const s of data.BusServices||[])services.set(String(s.ServiceNo||'').toUpperCase(),s);for(const r of data.BusRoutes||[]){const svc=String(r.ServiceNo||'').trim().toUpperCase(),dir=String(r.Direction||'');if(!svc||!dir)continue;const key=routeKey(svc,dir);if(!routes.has(key))routes.set(key,[]);routes.get(key).push(r);}for(const rows of routes.values())rows.sort((a,b)=>Number(a.StopSequence)-Number(b.StopSequence));const nums=[...new Set([...services.keys(),...[...routes.keys()].map(k=>k.split('|')[0])])].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));for(const n of nums)option($('serviceList'),n,n);service.disabled=false;status(`Ready: ${nums.length} services, ${stops.size} stops, ${routes.size} route directions loaded.`);}catch(err){console.error(err);status('Could not load bus-data.json. Check that it is uploaded beside index.html and contains BusStops, BusRoutes and BusServices. '+err.message,true);}}
+load();
+</script></body></html>
