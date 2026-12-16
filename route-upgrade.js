@@ -469,19 +469,22 @@
                         (sun.azimuth - angle(s.a, s.b)) *
                         Math.PI / 180;
 
-                    const projection =
+                    const geometricProjection =
                         Math.cos(
                             sun.elevation * Math.PI / 180
-                        ) *
-                        Math.sin(relative) *
-                        intensity;
-
-                    right += mins * Math.max(0, projection);
-                    left += mins * Math.max(0, -projection);
-
-                    if (projection > 0.08) {
+                        ) * Math.sin(relative);
+                    
+                    // Weather affects exposure score
+                    const weightedProjection =
+                        geometricProjection * intensity;
+                    
+                    right += mins * Math.max(0, weightedProjection);
+                    left += mins * Math.max(0, -weightedProjection);
+                    
+                    // Geometry determines map colour
+                    if (geometricProjection > 0.08) {
                         exposed = 'right';
-                    } else if (projection < -0.08) {
+                    } else if (geometricProjection < -0.08) {
                         exposed = 'left';
                     }
                 }
@@ -501,6 +504,7 @@
                     timeEnd: elapsed + used + mins,
                     cloudCover: weather?.cloud ?? null,
                     dni: weather?.dni ?? null
+                    intensity,
                 });
 
                 used += mins;
@@ -829,7 +833,9 @@
             L.polyline([s.a, s.b], {
                 color: COLORS[s.exposed],
                 weight: 5,
-                opacity: s.warning ? 0.55 : 0.9,
+                opacity: s.warning
+                    ? 0.4
+                    : 0.25 + 0.7 * s.intensity,
                 dashArray: s.warning ? '7 6' : undefined
             }).addTo(layer);
         }
